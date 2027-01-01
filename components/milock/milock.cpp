@@ -656,10 +656,14 @@ void MiLock::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
       chr = this->parent()->get_characteristic((uint16_t) 0xFE95, (uint16_t) 0x001c);
       if (chr != nullptr)
         this->h_chr1c_ = chr->handle;
-      chr = this->parent()->get_characteristic((uint16_t) 0x1000, (uint16_t) 0x1001);
+      /* miot 服務是自訂 128-bit base（00001000-0065-6c62-2e74-6f696d2e696d，
+       * "elb.toim.im" 反寫），不能用 16-bit 0x1000/0x1001 查詢 */
+      chr = this->parent()->get_characteristic(espbt::ESPBTUUID::from_raw("00001000-0065-6c62-2e74-6f696d2e696d"),
+                                               espbt::ESPBTUUID::from_raw("00001001-0065-6c62-2e74-6f696d2e696d"));
       if (chr != nullptr)
         this->h_chr1001_ = chr->handle;
-      chr = this->parent()->get_characteristic((uint16_t) 0x1000, (uint16_t) 0x1002);
+      chr = this->parent()->get_characteristic(espbt::ESPBTUUID::from_raw("00001000-0065-6c62-2e74-6f696d2e696d"),
+                                               espbt::ESPBTUUID::from_raw("00001002-0065-6c62-2e74-6f696d2e696d"));
       if (chr != nullptr)
         this->h_chr1002_ = chr->handle;
 
