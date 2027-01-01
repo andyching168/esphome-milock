@@ -267,9 +267,6 @@ static int frame_datapacket(uint8_t *buf, uint16_t seq, const uint8_t *data, uin
 void MiLock::setup() {
   ESP_LOGI(TAG, "setup: boot (reset_reason=%d)", (int) esp_reset_reason());
   this->node_state = espbt::ClientState::IDLE;
-  /* 鎖為單向：只有開鎖 ACK、無閂狀態回報 → assumed state */
-  this->traits.set_assumed_state(true);
-  this->traits.set_supports_open(true);
   this->publish_status("disconnected");
 }
 
@@ -277,7 +274,6 @@ void MiLock::dump_config() {
   ESP_LOGCONFIG(TAG, "MiLock (Xiaomi E10):");
   ESP_LOGCONFIG(TAG, "  ltmk: %02x%02x%02x%02x...（%d bytes）", this->ltmk_[0], this->ltmk_[1], this->ltmk_[2],
                 this->ltmk_[3], 32);
-  ESP_LOGCONFIG(TAG, "  open_duration: %ums", static_cast<unsigned>(this->open_duration_));
 }
 
 void MiLock::set_ltmk(const std::string &ltmk_hex) {
@@ -371,7 +367,6 @@ void MiLock::publish_status(const char *s) {
 void MiLock::reset_session() {
   this->ready_ = false;
   this->unlock_ctr_ = 0;
-  this->relock_at_ = 0;
   memset(this->lockpub_chunk_len_, 0, sizeof(this->lockpub_chunk_len_));
   memset(this->skm_.data(), 0, this->skm_.size());
   memset(this->enc_data_.data(), 0, this->enc_data_.size());
@@ -626,7 +621,6 @@ void MiLock::handle_chr10_notify(const uint8_t *d, uint16_t len) {
     ESP_LOGI(TAG, "auth OK (21000000) → READY");
     this->ready_ = true;
     this->set_phase(PH_READY, 0);
-    this->publish_state(lock::LOCK_STATE_LOCKED);
     this->publish_status("ready");
   } else {
     ESP_LOGI(TAG, "chr10 notify (%d bytes)", len);
@@ -783,7 +777,7 @@ void MiLock::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
 }
 
 /* ============================================================
- * Loop：延遲寫入、timeout、安全网、relock
+ * Loop：延遲寫入、timeout、安全网
  * ============================================================ */
 
 void MiLock::loop() {
@@ -817,12 +811,6 @@ void MiLock::loop() {
       this->on_timeout();
     }
   }
-
-  /* 解鎖後延時自動回 LOCKED（assumed state） */
-  if (this->relock_at_ > 0 && (int32_t) (millis() - this->relock_at_) >= 0) {
-    this->relock_at_ = 0;
-    this->publish_state(lock::LOCK_STATE_LOCKED);
-  }
 }
 
 void MiLock::on_timeout() {
@@ -833,25 +821,14 @@ void MiLock::on_timeout() {
 }
 
 /* ============================================================
- * Lock entity
+ * Button entity
  * ============================================================ */
 
-void MiLock::control(const lock::LockCall &call) {
-  if (!call.get_state().has_value())
-    return;
-  lock::LockState st = *call.get_state();
-
-  if (st == lock::LOCK_STATE_UNLOCKED || st == lock::LOCK_STATE_OPEN) {
-    if (this->do_unlock()) {
-      this->publish_state(lock::LOCK_STATE_UNLOCKED);
-      if (this->open_duration_ > 0)
-        this->relock_at_ = millis() + this->open_duration_;
-    }
-  } else {
-    /* LOCK：鎖無實體上鎖命令（門簧自動回鎖）→ 直接視為已上鎖 */
-    this->relock_at_ = 0;
-    this->publish_state(lock::LOCK_STATE_LOCKED);
-  }
+void MiLock::press_action() {
+  if (this->do_unlock())
+    this->publish_status("unlock sent");
+  else
+    this->publish_status("unlock failed");
 }
 
 /* 解鎖：构造加密幀（ctr LE16 + CCM(00)）寫 chr1001（WRR）。回傳 false = 未送出 */

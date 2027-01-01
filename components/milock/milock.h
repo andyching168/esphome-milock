@@ -15,7 +15,9 @@ namespace espbt = esphome::esp32_ble_tracker;
 
 /// 小米智慧門鎖 E10（oms.lock.dl01）BLE 開鎖 — ESPHome custom component。
 ///
-/// 協議依據：PROTOCOL.md。以 ble_client 為傳輸層，LOCK entity 暴露開鎖動作；
+/// 協議依據：PROTOCOL.md。以 ble_client 為傳輸層，暴露 BUTTON entity
+/// （press = 送解鎖幀；鎖無狀態回報，開鎖狀態由 HA 端自行聚合，
+/// 例如 template lock 結合 status_sensor）；
 /// 每次 BLE 連線重做完整 handshake（方案 B：鎖端 session 會過期）。
 ///
 /// 事件流（全部在 ESPHome 主迴圈上下文，經 ESP32BLE 事件佇列分派）：
@@ -24,7 +26,7 @@ namespace espbt = esphome::esp32_ble_tracker;
 ///   两旗標齊備    → 前導序列 → channel handshake → READY
 ///   REG_FOR_NOTIFY→ node_state = ESTABLISHED
 ///   DISCONNECT    → 重置 session，等 ble_client 重連
-class MiLock : public lock::Lock, public ble_client::BLEClientNode, public Component {
+class MiLock : public button::Button, public ble_client::BLEClientNode, public Component {
  public:
   MiLock() = default;
 
@@ -33,15 +35,14 @@ class MiLock : public lock::Lock, public ble_client::BLEClientNode, public Compo
   void dump_config() override;
 
   void set_ltmk(const std::string &ltmk_hex);
-  void set_open_duration(uint32_t ms) { this->open_duration_ = ms; }
   void set_status_sensor(text_sensor::TextSensor *s) { this->status_sensor_ = s; }
 
   void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
                            esp_ble_gattc_cb_param_t *param) override;
 
  protected:
-  /// Lock entity：UNLOCK/OPEN → 送加密解鎖幀；LOCK → 無實體上鎖命令，直接視為已上鎖。
-  void control(const lock::LockCall &call) override;
+  /// Button entity：press → 送加密解鎖幀。
+  void press_action() override;
 
   // ---- handshake 狀態機 ----
   enum Phase : uint8_t {
@@ -115,8 +116,6 @@ class MiLock : public lock::Lock, public ble_client::BLEClientNode, public Compo
 
   // ---- 用戶設定 ----
   std::array<uint8_t, 32> ltmk_{};
-  uint32_t open_duration_ = 0;         // ms；0 = 解鎖後不自動回 LOCKED
-  uint32_t relock_at_ = 0;             // millis()；0 = 無排程
   text_sensor::TextSensor *status_sensor_ = nullptr;
 
   std::vector<PendingWrite> pending_writes_;
