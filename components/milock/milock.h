@@ -101,6 +101,7 @@ class MiLock : public lock::Lock, public ble_client::BLEClientNode, public Compo
   uint8_t notify_regs_left_ = 0;
   bool ready_ = false;
   uint32_t search_cmpl_at_ = 0;  // millis()；SEARCH_CMPL 到達時間（安全网用）
+  uint32_t pre_go_at_ = 0;       // millis()；首个 MNG 后延迟 pre_go() 的时刻（0=无）；对齐笔电 POST_MNG_SETTLE
 
   // ---- session 金鑰（每次連線重算）----
   std::array<uint8_t, 32> ecdh_priv_{};
@@ -121,6 +122,9 @@ class MiLock : public lock::Lock, public ble_client::BLEClientNode, public Compo
   std::vector<PendingWrite> pending_writes_;
 
   static constexpr uint32_t PHASE_TIMEOUT_MS = 8000;
+  /// 首個 MNG 到達後、送 20000000/CTR 前的沉澱時間（筆電 POST_MNG_SETTLE=0.4s）：
+  /// 讓可選大 MNG（f2×215）先到達並被 echo，避免 20000000/CTR 插隊到它前面。
+  static constexpr uint32_t POST_MNG_SETTLE_MS = 400;
 };
 
 }  // namespace esphome::milock

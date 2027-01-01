@@ -1,5 +1,6 @@
 #include <esp_idf_version.h>
 #include <esp_random.h>
+#include <esp_system.h> /* esp_reset_reason()：boot 时判别重启/崩溃/上电 */
 
 // IDF 6 的 Mbed TLS 4.x（TF-PSA-Crypto）把 CCM 移進 private 標頭、結構成員
 // 以 MBEDTLS_PRIVATE() 包裹；函式簽名與 3.x 完全相同（tag 為獨立緩衝）。
@@ -254,6 +255,7 @@ static int frame_datapacket(uint8_t *buf, uint16_t seq, const uint8_t *data, uin
  * ============================================================ */
 
 void MiLock::setup() {
+  ESP_LOGI(TAG, "setup: boot (reset_reason=%d)", (int) esp_reset_reason());
   this->node_state = espbt::ClientState::IDLE;
   /* 鎖為單向：只有開鎖 ACK、無閂狀態回報 → assumed state */
   this->traits.set_assumed_state(true);
@@ -366,6 +368,7 @@ void MiLock::reset_session() {
   this->pending_writes_.clear();
   this->phase_ = PH_IDLE;
   this->phase_deadline_ = 0;
+  this->pre_go_at_ = 0;
 }
 
 /* discovery + MTU + notify 註冊全部就緒後才起跑 */
@@ -385,21 +388,28 @@ void MiLock::start_handshake() {
   }
   ESP_LOGI(TAG, "handshake start (mtu=%d → %s变体)", this->mtu_, this->nchunks_ == 1 ? "單幀" : "分塊");
 
-  /* 前導序列：chr1c 寫 00 → 02；chr10 寫 a4（pacing 80ms） */
+  /* 前導序列：chr1c 寫 00 → 02；chr10 寫 a4（pacing 80ms）。
+   * 全部用 NO_RSP（Write Command）：GATT discovery 實測 chr10/chr16/chr1c 的
+   * Properties=0x14（僅 Write-Without-Response + Notify，無 Write-With-Response 位）。
+   * 若用 RSP（Write Request）送進 WNR-only 特徵值，鎖不回 Write Response →
+   * Bluedroid 單一 CLCB 被佔住（rsp timer 40s 才放手）→ 後續所有寫入永久排队 →
+   * 前導送不進鎖、零 notify（筆電 bt_unlock 實測一律 Write Command）。 */
   const uint8_t w00[] = {0x00};
   const uint8_t w02[] = {0x02};
   const uint8_t wa4[] = {0xa4};
-  this->schedule_write(this->h_chr1c_, ESP_GATT_WRITE_TYPE_RSP, w00, 1, 0);
-  this->schedule_write(this->h_chr1c_, ESP_GATT_WRITE_TYPE_RSP, w02, 1, 80);
-  this->schedule_write(this->h_chr10_, ESP_GATT_WRITE_TYPE_RSP, wa4, 1, 160);
+  this->schedule_write(this->h_chr1c_, ESP_GATT_WRITE_TYPE_NO_RSP, w00, 1, 0);
+  this->schedule_write(this->h_chr1c_, ESP_GATT_WRITE_TYPE_NO_RSP, w02, 1, 80);
+  this->schedule_write(this->h_chr10_, ESP_GATT_WRITE_TYPE_NO_RSP, wa4, 1, 160);
   this->set_phase(PH_PRE_WAIT_MNG, 4000);
   this->publish_status("handshake");
 }
 
 /* 前導第三步：chr10 寫 20000000 → 送 CTR(3,nchunks) 声明公鑰塊數 */
 void MiLock::pre_go() {
+  this->pre_go_at_ = 0;
   const uint8_t go[] = {0x20, 0x00, 0x00, 0x00};
-  this->schedule_write(this->h_chr10_, ESP_GATT_WRITE_TYPE_RSP, go, 4, 0);
+  /* chr10 同為 WNR-only（Properties=0x14）→ 必須 Write Command，理由同 start_handshake */
+  this->schedule_write(this->h_chr10_, ESP_GATT_WRITE_TYPE_NO_RSP, go, 4, 0);
 
   uint8_t f[6];
   int n = frame_ctr(f, 3, (uint16_t) this->nchunks_);
@@ -512,7 +522,7 @@ void MiLock::handle_chr16_frame(const uint8_t *d, uint16_t len) {
     this->write_now(this->h_chr16_, ESP_GATT_WRITE_TYPE_NO_RSP, echo, (uint8_t) n);
     ESP_LOGI(TAG, "MNG echo (cmd=%d len=%d)", d[3], len);
     if (this->phase_ == PH_PRE_WAIT_MNG)
-      this->pre_go();
+      this->pre_go_at_ = millis() + POST_MNG_SETTLE_MS; /* 筆電實測：等大 MNG 到達並被 echo 再 pre_go */
     return;
   }
 
@@ -701,7 +711,10 @@ void MiLock::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
     }
 
     case ESP_GATTC_REG_FOR_NOTIFY_EVT: {
-      /* 事件不帶 conn_id；只認我們自己發起的註冊 */
+      /* 事件不帶 conn_id；只認我們自己發起的註冊。status 觀測：base 會在此事件內
+       * 找 CCCD 並寫 0001（notify）——status!=0 代表訂閱失败（零 notify 的候選原因之一） */
+      ESP_LOGI(TAG, "reg_for_notify: handle=0x%04x status=%d", param->reg_for_notify.handle,
+               (int) param->reg_for_notify.status);
       if (this->discovered_ && this->notify_regs_left_ > 0) {
         this->notify_regs_left_--;
         if (this->notify_regs_left_ == 0) {
@@ -710,6 +723,21 @@ void MiLock::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc
           this->maybe_start_handshake();
         }
       }
+      break;
+    }
+
+    case ESP_GATTC_WRITE_CHAR_EVT: {
+      /* 觀測前導寫入是否送達鎖端。NO_RSP（Write Command）送進 L2CAP 即以此事件
+       * 立即完成（status=0）；RSP（Write Request）则需等鎖回 Write Response——
+       * status!=0 代表鎖拒收/無回應。handle 對應 chr1c/chr10/chr16/chr1001。 */
+      ESP_LOGI(TAG, "write_char: handle=0x%04x status=%d", param->write.handle, (int) param->write.status);
+      break;
+    }
+
+    case ESP_GATTC_WRITE_DESCR_EVT: {
+      /* CCCD 訂閱寫入结果（base 在 REG_FOR_NOTIFY 内自动写 0001）。status!=0 →
+       * notify 订阅失败 → 锁的帧收不到（零 notify 的另一候選原因）。 */
+      ESP_LOGI(TAG, "write_descr (CCCD): handle=0x%04x status=%d", param->write.handle, (int) param->write.status);
       break;
     }
 
@@ -758,6 +786,15 @@ void MiLock::loop() {
     this->notify_regs_left_ = 0;
     this->node_state = espbt::ClientState::ESTABLISHED;
     this->maybe_start_handshake();
+  }
+
+  /* 首个 MNG → POST_MNG_SETTLE_MS 沉澱 → pre_go（笔电时序：让可选大 MNG 先被 echo）。
+   * phase  guard：若 PH_PRE_WAIT_MNG 已因 4s timeout 自行 pre_go（phase 进 PH_DECL_KEY），
+   * 此处不再重复触发。 */
+  if (this->pre_go_at_ != 0 && (int32_t) (millis() - this->pre_go_at_) >= 0) {
+    this->pre_go_at_ = 0;
+    if (this->phase_ == PH_PRE_WAIT_MNG)
+      this->pre_go();
   }
 
   /* phase timeout */
