@@ -1,14 +1,14 @@
-#include "milock.h"
-
-#include "esphome/core/helpers.h"
-#include "esphome/core/log.h"
-
 #include <esp_idf_version.h>
 #include <esp_random.h>
 
 // IDF 6 的 Mbed TLS 4.x（TF-PSA-Crypto）把 CCM 移進 private 標頭、結構成員
 // 以 MBEDTLS_PRIVATE() 包裹；函式簽名與 3.x 完全相同（tag 為獨立緩衝）。
 // MBEDTLS_ALLOW_PRIVATE_ACCESS 讓成員以原名存取。
+// 注意：這些 include 必须在 milock.h（→ esphome.h）之前。esphome.h 會拉進
+// bluetooth_proxy/NimBLE 等標頭，其中 private/ecdsa.h 會先 include
+// private/ecp.h——若那时尚未定義 ALLOW_PRIVATE_ACCESS / 走 port wrapper 的
+// DECLARE_PRIVATE_IDENTIFIERS，include guard 會把函式宣告與公開成員名锁死
+// （bluetooth_proxy active 時才会踩到）。先.include 可保證巨集已生效。
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <mbedtls/private/ccm.h>
@@ -17,6 +17,11 @@
 #endif
 #include <mbedtls/ecp.h>
 #include <mbedtls/md.h>
+
+#include "milock.h"
+
+#include "esphome/core/helpers.h"
+#include "esphome/core/log.h"
 
 #include <string.h>
 
