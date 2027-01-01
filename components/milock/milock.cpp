@@ -319,7 +319,7 @@ void MiLock::schedule_write(uint16_t handle, esp_gatt_write_type_t write_type, c
   w.len = len;
   if (len > w.data.size()) {
     ESP_LOGW(TAG, "schedule_write: len %d truncated", len);
-    len = w.data.size();
+    len = static_cast<uint8_t>(w.data.size() - 1); /* uint8_t 上限 255 */
     w.len = len;
   }
   memcpy(w.data.data(), data, len);
