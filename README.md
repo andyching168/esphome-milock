@@ -20,7 +20,7 @@ esp32:
 esp32_ble_tracker:
 
 ble_client:
-  - mac_address: AA:BB:CC:DD:EE:FF
+  - mac_address: <LOCK_MAC>
     id: e10_client
     auto_connect: true
 
