@@ -13,11 +13,12 @@
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <mbedtls/private/ccm.h>
+#include <mbedtls/private/sha256.h>
 #else
 #include <mbedtls/ccm.h>
+#include <mbedtls/sha256.h>
 #endif
 #include <mbedtls/ecp.h>
-#include <mbedtls/md.h>
 
 #include "milock.h"
 
@@ -64,19 +65,25 @@ static uint32_t crc32_zlib(const uint8_t *data, size_t len) {
   return c ^ 0xFFFFFFFFu;
 }
 
+/* SHA256 直接介面（mbedtls_md_setup(ctx,md,1) 在 Mbed TLS 4.x 會直接回
+   BAD_INPUT_DATA——4.x 已移除 md 層內建 HMAC——故改用純 sha256 API 手工做
+   ipad/opad 雙層雜湊，3.x/4.x 通吃） */
+static void sha256_hash(const uint8_t *data, size_t len, uint8_t out[32]) {
+  mbedtls_sha256_context ctx;
+  mbedtls_sha256_init(&ctx);
+  mbedtls_sha256_starts(&ctx, 0);
+  mbedtls_sha256_update(&ctx, data, len);
+  mbedtls_sha256_finish(&ctx, out);
+  mbedtls_sha256_free(&ctx);
+}
+
 /* HMAC-SHA256 */
 static void hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *msg, size_t mlen, uint8_t out[32]) {
-  const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  mbedtls_md_context_t ctx;
   uint8_t kpad[64], ipad[64], opad[64], inner[32];
 
-  mbedtls_md_init(&ctx);
-  mbedtls_md_setup(&ctx, md, 1);
   if (klen > 64) {
     uint8_t hash[32];
-    mbedtls_md_starts(&ctx);
-    mbedtls_md_update(&ctx, key, klen);
-    mbedtls_md_finish(&ctx, hash);
+    sha256_hash(key, klen, hash);
     memcpy(kpad, hash, 32);
     memset(kpad + 32, 0, 32);
   } else {
@@ -88,16 +95,19 @@ static void hmac_sha256(const uint8_t *key, size_t klen, const uint8_t *msg, siz
     opad[i] = kpad[i] ^ 0x5c;
   }
 
-  mbedtls_md_starts(&ctx);
-  mbedtls_md_update(&ctx, ipad, 64);
-  mbedtls_md_update(&ctx, msg, mlen);
-  mbedtls_md_finish(&ctx, inner);
-
-  mbedtls_md_starts(&ctx);
-  mbedtls_md_update(&ctx, opad, 64);
-  mbedtls_md_update(&ctx, inner, 32);
-  mbedtls_md_finish(&ctx, out);
-  mbedtls_md_free(&ctx);
+  mbedtls_sha256_context ctx;
+  mbedtls_sha256_init(&ctx);
+  /* inner = SHA256(ipad || msg) */
+  mbedtls_sha256_starts(&ctx, 0);
+  mbedtls_sha256_update(&ctx, ipad, 64);
+  mbedtls_sha256_update(&ctx, msg, mlen);
+  mbedtls_sha256_finish(&ctx, inner);
+  /* out = SHA256(opad || inner) */
+  mbedtls_sha256_starts(&ctx, 0);
+  mbedtls_sha256_update(&ctx, opad, 64);
+  mbedtls_sha256_update(&ctx, inner, 32);
+  mbedtls_sha256_finish(&ctx, out);
+  mbedtls_sha256_free(&ctx);
 }
 
 /* HKDF-SHA256（extract + expand） */
