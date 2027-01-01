@@ -25,11 +25,15 @@ and verified frame-by-frame before being implemented. See
 
 1. Scan/connect to the lock over BLE (advertises as `DL01`, random-static MAC).
 2. Write the BLE preamble registers (chr `0x0015`/`0x0018`/`0x0027`, write-no-response).
-3. App and lock each contribute an ephemeral X25519 public key; ECDH yields a 32-byte
-   secret. IKM = `secret ‖ ltmk` → HKDF-SHA256 → 64-byte session key material.
-4. The unlock command (channel CTR, cmd `0x2d`) is AES-128-CCM encrypted and written to
-   the miot service (`00001000-…-65-6c62-2e74-6f696d2e696d` characteristics), chunked or
-   single-frame depending on MTU — both variants supported.
+3. App and lock each contribute an ephemeral **ECDH P-256 (secp256r1)** key pair;
+   public keys are exchanged as 64-byte raw X‖Y (no 0x04 prefix), ECDH yields the
+   32-byte shared secret. IKM = `secret ‖ ltmk` → HKDF-SHA256 → 64-byte session key material.
+4. The unlock payload is a single `0x00` byte, AES-128-CCM encrypted and wrapped in a
+   DataPacket (`<seq LE16> <ciphertext+tag>`), then written to the miot service
+   (`00001000-…-65-6c62-2e74-6f696d2e696d` characteristics), chunked or single-frame
+   depending on MTU — both variants supported.
+   (`0x2d` seen in the Mi Home app is its internal `securityChipOperate` command id,
+   not a wire-level field.)
 
 Full details: [PROTOCOL.md](PROTOCOL.md) (key derivation, channel framing, smali
 references, ESPHome implementation pitfalls).
