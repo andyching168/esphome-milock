@@ -232,7 +232,7 @@ plaintext = AES-128-CCM-Decrypt(key = SKM[0..16),
    未檢查回傳值時 `md_ctx` 保持 NULL → 後續 `mbedtls_md_starts` 寫 `NULL+0x20`
    → StoreProhibited @ 0x40 crash（發生在收到鎖公鑰後的 `derive_keys()`→HMAC）。
    **修法**：改用 `mbedtls/private/sha256.h` 的純 SHA256 API 手工做 ipad/opad
-   雙層雜湊（3.x/4.x 通吃）。commit `fd3d546`。
+   雙層雜湊（3.x/4.x 通吃）。commit `07163d0`。
 2. **GATT 寫入型別**：chr10/16/1c Properties=0x14（僅 WNR+Notify）→ 必須
    `ESP_GATT_WRITE_TYPE_NO_RSP`；用 RSP 寫入時鎖永不回 Write Response，Bluedroid
    40 秒逾時直接斷線（零 notify 的假象）。chr1001=0x08（僅 WRR）→ 保持 RSP。
@@ -243,7 +243,7 @@ plaintext = AES-128-CCM-Decrypt(key = SKM[0..16),
 5. **128-bit 服務 UUID**：chr1001/1002 的 base 為 `00001000-0065-6c62-2e74-6f696d2e696d`，
    不能用 16-bit UUID 查詢，须 `ESPBTUUID::from_raw()` 完整字串。
 
-**實測驗證（2027-01-01 21:26，USB 燒錄 fd3d546）**：handshake 全鏈路 →
+**實測驗證（2027-01-01 21:26，USB 燒錄 07163d0）**：handshake 全鏈路 →
 `auth OK → READY` → lock OPEN → `UNLOCK OK (dev_ctr=1)`，全程 74ms。
 
 ## 12. HA 整合架構（Lock → Button 改造）
